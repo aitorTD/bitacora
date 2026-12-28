@@ -4,7 +4,7 @@
  * detail matters, like the Nomai mask. The mesh is simplified and later drawn with flat shading.
  *
  *   npm i --no-save @gltf-transform/core@4.1.1 @gltf-transform/extensions@4.1.1 @gltf-transform/functions@4.1.1 meshoptimizer@0.22.0 sharp@0.33.5
- *   node scripts/lowpoly-textured.mjs nomai-mask-scan.glb public/models/nomai-mask.glb 0.08 1024
+ *   node scripts/lowpoly-textured.mjs nomai-mask-scan.glb src/models/nomai-mask.glb 0.08 1024
  */
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';

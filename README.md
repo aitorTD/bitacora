@@ -72,7 +72,9 @@ Cada inmersión con su perfil real (registrado con Pro Dive en un Apple Watch Ul
 | **Alojamiento** | [Vercel](https://vercel.com): despliegue en cada push, una tarea diaria para que Supabase no se pause y Web Analytics sin cookies |
 | **Inmersiones** | Exportaciones UDDF de Pro Dive, leídas en el navegador |
 
-**Rendimiento:** el texto se pinta antes que nada; la escena 3D llega después, compila sus shaders sin congelar la página donde el navegador lo permite y hace un pase de calentamiento invisible para que nada se compile a mitad del descenso. Va a 60 fotogramas estables (también en pantallas de 120/144 Hz) y baja la resolución sola si un equipo no llega. Los modelos van comprimidos con meshopt; el reloj y la máscara del fondo se preparan en el primer momento en que la página está quieta. La portada lee los datos con `fetch` directo a la API de Supabase, sin la librería completa.
+**Rendimiento:** el texto se pinta antes que nada, con el CSS dentro de la página y las fuentes servidas desde el propio dominio. El HTML anuncia todo lo que va a hacer falta (código 3D, modelos y fuentes) para que baje a la vez y no en cadena (`vite.config.js`), y los ficheros de `/assets` llevan hash y se guardan en caché un año (`vercel.json`). La escena se construye por tramos sin congelar la página: primero compila y enseña el cielo, el mar y el barco, y prepara el fondo mientras la superficie ya se mueve; nada se compila a mitad del descenso. Desde fuera del agua no se dibuja lo sumergido. Va a 60 fotogramas estables (también en pantallas de 120/144 Hz) y baja la resolución sola si un equipo no llega. Los modelos van comprimidos con meshopt; el reloj y la máscara del fondo se preparan en el primer momento en que la página está quieta, y el mapa al acercarse a su sección.
+
+La portada y el álbum leen los datos con `fetch` directo a la API de Supabase, sin la librería completa, y guardan la última respuesta en el navegador: en la siguiente visita salen al momento y solo cambian si hay algo nuevo. Si Supabase no contesta en 6 segundos se usa la copia de `src/data/dives.json`.
 
 Las figuras del álbum no son modelos descargados: cada especie se genera en código a partir de unos pocos parámetros (forma, colores, aletas, dibujo) en `src/album/models.js`.
 
@@ -120,13 +122,14 @@ src/fauna.js, src/diver.js  peces y animación del submarinista
 src/watch.js                el Apple Watch que gira en «Lo que llevo buceado»
 src/map.js, src/data/       mapa en SVG (costa ya proyectada) y copia local de las inmersiones
 src/lib/                    lector UDDF, estadísticas y cliente de Supabase
-album.html, src/album/      álbum: catálogo, generadores de figuras y componente (rejilla, ficha, mapa)
+album.html, src/album/      álbum: catálogo, generadores de figuras y componente (rejilla, ficha, mapa; el 3D, aparte, en stage.js)
 admin.html, src/admin.*     panel privado
 404.html, src/notfound.*    página de error
 api/keepalive.js            ping diario a Supabase (Vercel Cron)
 supabase/                   tablas, reglas de acceso y migraciones
 scripts/                    importador UDDF, conversores de modelos y generador de la costa
-public/                     modelos glTF, iconos, tarjeta para compartir y robots.txt
+src/models/, src/fonts/     modelos glTF comprimidos y tipografías
+public/                     iconos, tarjeta para compartir y robots.txt
 docs/screenshots/           capturas de este README
 ```
 

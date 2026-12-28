@@ -25,3 +25,20 @@ export function sortCerts(list){
 export async function listCerts(){ return sortCerts(await get('certifications?select=*')); }
 export async function listSeen(){ return get('species_seen?select=species_id'); }
 export async function getSettings(){ const rows = await get('settings?select=data&id=eq.1'); return rows[0] ? rows[0].data : null; }
+
+/*
+ * What the server answered last time, kept in this browser: a returning visitor sees the logbook at
+ * once, and the page only changes if the fresh answer turns out to be different.
+ */
+export function recall(name){
+  try { return JSON.parse(localStorage.getItem('dive-cache-' + name)); } catch (e) { return null; }
+}
+// keeps the value and says whether it is new
+export function remember(name, value){
+  const text = JSON.stringify(value);
+  try {
+    if (localStorage.getItem('dive-cache-' + name) === text) return false;
+    localStorage.setItem('dive-cache-' + name, text);
+  } catch (e) {}
+  return true;
+}

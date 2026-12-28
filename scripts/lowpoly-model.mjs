@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /*
- * One-off conversion of the Sketchfab diver to the low-poly model in public/models/diver.glb:
+ * One-off conversion of the Sketchfab diver to the low-poly model in src/models/diver.glb:
  * simplified mesh, one flat colour per triangle (taken from the textures and snapped to a
  * small palette), no textures. Keeps the skeleton and the swim animation.
  *
  *   npm i --no-save @gltf-transform/core@4.1.1 @gltf-transform/extensions@4.1.1 @gltf-transform/functions@4.1.1 meshoptimizer@0.22.0 sharp@0.33.5
- *   node scripts/lowpoly-model.mjs original.glb public/models/diver.glb 0.4 9
+ *   node scripts/lowpoly-model.mjs original.glb src/models/diver.glb 0.4 9
  *                                  input        output                  ratio palette [max error]
- *   node scripts/lowpoly-model.mjs nomai-mask.glb public/models/nomai-mask.glb 0.03 14 0.02
+ *   node scripts/lowpoly-model.mjs nomai-mask.glb src/models/nomai-mask.glb 0.03 14 0.02
  */
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';

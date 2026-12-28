@@ -1,3 +1,4 @@
+@import './fonts.css';
 /* Shared by the landing and the admin page. */
 *,*::before,*::after{box-sizing:border-box}
 /* iOS enlarges text when the phone is turned sideways; keep the sizes we set */

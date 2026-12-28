@@ -1,6 +1,6 @@
-// Converts Beedle's boat (The Wind Waker, extracted by AJD-262) from COLLADA to public/models/beedle-boat.glb.
+// Converts Beedle's boat (The Wind Waker, extracted by AJD-262) from COLLADA to src/models/beedle-boat.glb.
 // One-off: needs three@0.160.0, @xmldom/xmldom and @gltf-transform/core installed next to it.
-//   node scripts/convert-boat.mjs "<folder with Boat.dae and V_tsp.png>" public/models/beedle-boat.glb
+//   node scripts/convert-boat.mjs "<folder with Boat.dae and V_tsp.png>" src/models/beedle-boat.glb
 import { readFileSync } from 'node:fs';
 import { DOMParser } from '@xmldom/xmldom';
 import * as THREE from 'three';

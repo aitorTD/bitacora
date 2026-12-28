@@ -8,15 +8,20 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { loadDiver, updateDiver, spring } from './diver.js';
 import { createFauna } from './fauna.js';
+import DIVER_URL from './models/diver.glb?url';
+import MASK_URL from './models/nomai-mask.glb?url';
+import BOAT_URL from './models/beedle-boat.glb?url';
 
-const MODEL_URL = `${import.meta.env.BASE_URL}models/diver.glb`;
+// Building the world takes a while on a phone. It pauses between pieces so the page keeps answering
+// to the scroll and the taps in the meantime.
+const breathe = () => (globalThis.scheduler?.yield ? scheduler.yield() : new Promise(done => setTimeout(done)));
 // development only: ?close=x,y,z puts the camera next to the diver to check the rig
 // development only: ?dtmax=1 lets a very slow test browser advance in real time
 const DT_MAX = (import.meta.env.DEV && +new URLSearchParams(location.search).get('dtmax')) || .1;
 const OCTO_CAM = import.meta.env.DEV && new URLSearchParams(location.search).has('octo');
 const CLOSE = import.meta.env.DEV && new URLSearchParams(location.search).get('close')?.split(',').map(Number);
 
-export function initScene(dive){
+export async function initScene(dive){
   const canvas = document.getElementById('scene');
   let renderer;
   // no antialias on the canvas itself: the scene renders into the composer's multisampled target
@@ -42,6 +47,8 @@ export function initScene(dive){
   renderer.debug.checkShaderErrors = import.meta.env.DEV;
 
   const scene = new THREE.Scene();
+  // everything that lives well under the surface: not drawn at all while the camera is above the waves
+  const deep = new THREE.Group(); scene.add(deep);
   const fogCol = new THREE.Color('#3ab0c0');
   scene.background = fogCol;
   scene.fog = new THREE.FogExp2(fogCol.clone(), 0.034);
@@ -314,6 +321,18 @@ export function initScene(dive){
     mat.customProgramCacheKey = () => 'murk' + (before ? '-caustics' : '');
   }
 
+  // A model that arrives while the world is being built is compiled with the rest. One that arrives
+  // later stays hidden until its shaders are ready, so it never stalls a frame.
+  let building = true;
+  const waiting = new Set();         // the ones whose shaders are on their way
+  async function addModel(parent, object){
+    parent.add(object);
+    if (building) return;
+    object.visible = false; waiting.add(object);
+    await compile(object, scene);
+    object.visible = true; waiting.delete(object);
+  }
+
   /* ---------- Diver ---------- */
   // rig: root (position, heading) > pitch > roll > model (lying along -z, back up)
   const diverRoot = new THREE.Group(), diverPitch = new THREE.Group(), diverRoll = new THREE.Group(), diverModel = new THREE.Group();
@@ -324,9 +343,10 @@ export function initScene(dive){
   scene.add(diverRoot);
   let diverRig = null;
   const diverAddCaustics = mat => addCaustics(mat);
-  loadDiver(MODEL_URL, { decorate: diverAddCaustics }).then(rig => {
+  loadDiver(DIVER_URL, { decorate: diverAddCaustics }).then(async rig => {
     rig.object.position.set(0, -.85, .15);   // centre the body on the rig's pivot
-    diverRig = rig; diverModel.add(rig.object);
+    await addModel(diverModel, rig.object);
+    diverRig = rig;
   }).catch(err => console.warn('Diver model failed to load', err));
 
   /* ---------- Dive light ---------- */
@@ -352,27 +372,19 @@ export function initScene(dive){
   const beamCore = new THREE.Mesh(cone(.45, beamLen * .7), coreMat); lightRig.add(beamCore);
   // the spot on the seabed where the light comes to rest: put the easter egg in this group
   const easterEgg = new THREE.Group(); easterEgg.name = 'easterEgg';
-  scene.add(easterEgg);
+  deep.add(easterEgg);
   // Easter egg: a Nomai mask from Outer Wilds, half buried in the sand, right where the light lands.
   // Model: "Outer Wilds - Nomai Mask scan" by 09williamsad, CC BY 4.0 (simplified, see scripts/).
   const maskPivot = new THREE.Group(); easterEgg.add(maskPivot);
   // it only shows at the bottom, so it is fetched on the way down rather than on arrival
   let maskRequested = false;
-  const loadMask = () => { maskRequested = true; new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(`${import.meta.env.BASE_URL}models/nomai-mask.glb`).then(g => {
+  const loadMask = () => { maskRequested = true; new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(MASK_URL).then(g => {
     const m = g.scene;
     m.traverse(o => { if (o.isMesh){ o.material.flatShading = true; o.material.roughness = .78; o.material.metalness = 0; o.material.needsUpdate = true; } });
     const box = new THREE.Box3().setFromObject(m), c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
     const k = 2.1 / size.x;                  // about 2 m across: an old Nomai relic, big enough to read from the camera
     m.scale.setScalar(k); m.position.copy(c).multiplyScalar(-k);
-    // compile its shader before it can be seen, so it never stalls a frame mid-scroll
-    maskPivot.add(m);
-    if (renderer.compileAsync){
-      renderer.setRenderTarget(composer.renderTarget1);
-      const ready = renderer.compileAsync(m, camera, scene);
-      renderer.setRenderTarget(null);
-      m.visible = false;
-      ready.catch(() => {}).then(() => { m.visible = true; });
-    }
+    return addModel(maskPivot, m);
   }).catch(err => console.warn('Mask failed to load', err)); };
 
 
@@ -392,7 +404,7 @@ export function initScene(dive){
     boat.position.set(cam0.position.x + dir.x * D, SURF, cam0.position.z + dir.z * D);
     boat.userData.yaw = Math.atan2(dir.x, dir.z) + 2.2;     // three-quarter view, bow to the right
   }
-  new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/beedle-boat.glb`).then(g => {
+  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(BOAT_URL).then(g => {
     const m = g.scene;
     m.scale.setScalar(narrow ? .0085 : .0105);
     m.traverse(o => {
@@ -403,7 +415,7 @@ export function initScene(dive){
         sh.fragmentShader = 'uniform vec3 uHaze; uniform float uHazeK;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight = mix(outgoingLight, uHaze, uHazeK);\n#include <opaque_fragment>');
       };
     });
-    boat.add(m);
+    return addModel(boat, m);
   }).catch(err => console.warn('Boat failed to load', err));
   // same swell as the sea surface shader (WAVES), sampled at the hull
   const swell = (x, z, t) => { const s = WX.uSea.value, k = s - 1;
@@ -434,7 +446,7 @@ export function initScene(dive){
   const wingL = wing(-1), wingR = wing(1);
   const rayTail = new THREE.Mesh(new THREE.CylinderGeometry(.015, .005, 2.2, 6), rayMat); rayTail.rotation.x = Math.PI / 2; rayTail.position.z = -1.6; ray.add(rayTail);
   ray.scale.setScalar(1.2);
-  scene.add(ray);
+  deep.add(ray);
 
   /* ---------- Soft glow sprites (bioluminescent halos and neon haze) ---------- */
   const glowGeo = new THREE.PlaneGeometry(1, 1);
@@ -456,7 +468,7 @@ export function initScene(dive){
     const m = new THREE.Mesh(glowGeo, glowMaterial(hazeCols[i % hazeCols.length], 1));
     const s = rr(9, 16); m.scale.set(s, s, 1);
     m.position.set(rr(-7, 6), rr(-16, -43), rr(-5, -20));
-    m.renderOrder = 2; scene.add(m); billboards.push(m);
+    m.renderOrder = 2; deep.add(m); billboards.push(m);
     haze.push({m, base:m.position.clone(), ph:rand() * 6, k:rr(.6, 1)});
   }
 
@@ -478,8 +490,8 @@ export function initScene(dive){
     }
     const s = rr(.55, 1.15); g.scale.setScalar(s);
     g.position.set(rr(-5, 5), -27 - i * 3.2 + rr(-1, 1), rr(-4, -14));
-    scene.add(g);
-    const halo = new THREE.Mesh(glowGeo, glowMaterial(col, 1.1)); halo.scale.set(3 * s, 3 * s, 1); halo.renderOrder = 3; scene.add(halo); billboards.push(halo);
+    deep.add(g);
+    const halo = new THREE.Mesh(glowGeo, glowMaterial(col, 1.1)); halo.scale.set(3 * s, 3 * s, 1); halo.renderOrder = 3; deep.add(halo); billboards.push(halo);
     jellies.push({g, bell, tents, halo, col, ph:rand() * 6, base:g.position.y, sx:g.position.x});
   }
   /* ---------- Plankton & marine snow ---------- */
@@ -496,7 +508,7 @@ export function initScene(dive){
         void main(){ float d = length(gl_PointCoord-.5)*2.; float a = mix(smoothstep(1.,0.,d), exp(-d*d*3.5)*(1.-d*d), uSoft); gl_FragColor = vec4(mix(uColor, uColor2, vPick)*vTw, max(a,0.)*uOpacity*vTw); }`,
       transparent:true, depthWrite:false, blending:THREE.AdditiveBlending
     });
-    const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; scene.add(pts); return mat;
+    const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; scene.add(pts); mat.userData.points = pts; return mat;
   }
   const snow = particles(lowPower ? 700 : 1400, [.75, .9, .95], [.75, .9, .95], 1.6, {x:13, y0:1, y1:-46, z0:3, z1:-20});
   snow.uniforms.uTw.value = 0; snow.uniforms.uSoft.value = 0;
@@ -543,7 +555,8 @@ export function initScene(dive){
   }
   const wallMat = new THREE.MeshStandardMaterial({color:'#ffffff', vertexColors:true, roughness:.95, metalness:0, side:THREE.DoubleSide, flatShading:true});
   addCaustics(wallMat);
-  [-1, 1].forEach(side => scene.add(new THREE.Mesh(wallGeometry(side), wallMat)));
+  for (const side of [-1, 1]){ await breathe(); deep.add(new THREE.Mesh(wallGeometry(side), wallMat)); }
+  await breathe();
 
   // a little low-poly octopus near the surface: round head, big eyes, curly arms, soft jet pulses
   const octo = (() => {
@@ -626,7 +639,7 @@ export function initScene(dive){
       }
     }
     group.scale.setScalar(narrow ? .2 : .23);
-    scene.add(group);
+    deep.add(group);
     // it roams the open water near the surface, in the part of the frame left free by the text
     const zone = narrow ? { x: [-2.2, 1.4], y: [-1.6, -7], z: [-3.2, .4] } : { x: [-5.5, 2.4], y: [-1.5, -8], z: [-4.5, 1] };
     const pickSpot = out => out.set(rr(zone.x[0], zone.x[1]), rr(zone.y[1], zone.y[0]), rr(zone.z[0], zone.z[1]));
@@ -648,6 +661,7 @@ export function initScene(dive){
   }
   const sandMat = new THREE.MeshStandardMaterial({color:'#ffffff', vertexColors:true, roughness:1, metalness:0});
   addMurk(sandMat);
+  await breathe();
   {
     const segX = lowPower ? 100 : 150, segZ = lowPower ? 230 : 330;
     const g = new THREE.PlaneGeometry(36, 84, segX, segZ); g.rotateX(-Math.PI / 2); g.translate(0, 0, -26);
@@ -660,10 +674,13 @@ export function initScene(dive){
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.computeVertexNormals();
-    scene.add(new THREE.Mesh(g, sandMat));
+    deep.add(new THREE.Mesh(g, sandMat));
   }
+  await breathe();
 
-  const fauna = createFauna({ scene, rand, rr, floorY, smooth, lowPower, small });
+  const fauna = createFauna({ scene: deep, rand, rr, floorY, smooth, lowPower, small });
+
+  await breathe();
 
   /* ---------- Boulders and a pinnacle, resting on the sand ---------- */
   function rockGeometry(k){
@@ -739,44 +756,44 @@ export function initScene(dive){
     const list = boulders.filter((_, i) => i % 2 === gi);
     const m = new THREE.InstancedMesh(geo, rockMat, list.length);
     list.forEach((b, i) => { dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(rr(-.3, .3), rand() * 6.28, rr(-.3, .3)); dummy.scale.set(b.s * rr(.9, 1.2), b.s * b.sy, b.s * rr(.9, 1.2)); dummy.updateMatrix(); m.setMatrixAt(i, dummy.matrix); });
-    scene.add(m);
+    deep.add(m);
   });
 
   /* ---------- Gorgonians: red fans with yellow tips ---------- */
+  const TWIG = new THREE.CylinderGeometry(.7, 1, 1, 5, 1).toNonIndexed().attributes.position.array;
   function gorgonianGeometry(k){
     seed = 4242 + k * 97;
-    const parts = [], up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), mtx = new THREE.Matrix4();
+    const pos = [], cols = [], up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), v = new THREE.Vector3(), mid = new THREE.Vector3();
     const red = C('#b51f2c'), tip = C('#e3b23c');
     function branch(start, angle, len, r, depth, lvl){
       const dir = new THREE.Vector3(Math.sin(angle), Math.cos(angle), rr(-.08, .08)).normalize();
       const end = start.clone().addScaledVector(dir, len);
-      const c = new THREE.CylinderGeometry(r * .7, r, len, 5, 1);
-      q.setFromUnitVectors(up, dir);
-      mtx.compose(start.clone().addScaledVector(dir, len / 2), q, new THREE.Vector3(1, 1, 1));
-      c.applyMatrix4(mtx);
-      const g = c.toNonIndexed(), cnt = g.attributes.position.count, cols = new Float32Array(cnt * 3);
-      const ty = g.attributes.position;
-      for (let i = 0; i < cnt; i++){
-        const along = (ty.getY(i) - Math.min(start.y, end.y)) / Math.max(.001, Math.abs(end.y - start.y));
+      q.setFromUnitVectors(up, dir); mid.copy(start).addScaledVector(dir, len / 2);
+      // every branch is the same tapered twig, stretched and turned into place
+      for (let i = 0; i < TWIG.length; i += 3){
+        v.set(TWIG[i] * r, TWIG[i + 1] * len, TWIG[i + 2] * r).applyQuaternion(q).add(mid);
+        pos.push(v.x, v.y, v.z);
+        const along = (v.y - Math.min(start.y, end.y)) / Math.max(.001, Math.abs(end.y - start.y));
         const f = depth === 0 ? smoothstep(.2, 1, along) : 0;
         tmpC.copy(red).lerp(tip, f * .9).multiplyScalar(.9 + lvl * .03);
-        cols[i*3] = tmpC.r; cols[i*3+1] = tmpC.g; cols[i*3+2] = tmpC.b;
+        cols.push(tmpC.r, tmpC.g, tmpC.b);
       }
-      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-      parts.push(g);
       if (depth > 0){
         const n = depth > 4 ? 2 : (rand() > .35 ? 2 : 3);
         for (let i = 0; i < n; i++) branch(end, angle * .85 + rr(-.35, .35) + (i - (n - 1) / 2) * .55, len * rr(.68, .86), r * .74, depth - 1, lvl + 1);
       }
     }
     branch(new THREE.Vector3(0, -.05, 0), 0, .4, .05, 6, 0);
-    const g = mergeGeometries(parts); g.computeVertexNormals(); return g;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    g.computeVertexNormals(); return g;
   }
   const gorgMat = new THREE.MeshStandardMaterial({color:'#ffffff', vertexColors:true, roughness:.75, metalness:0, emissive:'#250306', emissiveIntensity:.35});
   addMurk(gorgMat);
-  const gorgGeos = [gorgonianGeometry(1), gorgonianGeometry(2), gorgonianGeometry(3)];
+  const gorgGeos = [];
+  for (const k of [1, 2, 3]){ await breathe(); gorgGeos.push(gorgonianGeometry(k)); }
   seed = 777;
-  const placeGorg = (x, y, z, rz, ry, s) => { const m = new THREE.Mesh(gorgGeos[(rand() * 3) | 0], gorgMat); m.position.set(x, y, z); m.rotation.set(0, ry, rz, 'YXZ'); m.scale.setScalar(s); scene.add(m); };
+  const placeGorg = (x, y, z, rz, ry, s) => { const m = new THREE.Mesh(gorgGeos[(rand() * 3) | 0], gorgMat); m.position.set(x, y, z); m.rotation.set(0, ry, rz, 'YXZ'); m.scale.setScalar(s); deep.add(m); };
   for (let i = 0; i < (lowPower ? 16 : 26); i++){
     const side = i % 2 ? 1 : -1, y = rr(-21, -42), z = rr(4, -18);
     const x = wallX(side, y, z) + side * .15;
@@ -800,7 +817,7 @@ export function initScene(dive){
       let x = rr(-8, 8), z = rr(2, -30); if (Math.hypot(x - EGG_X, z - EGG_Z) < 1.9) x += 3.8; const y = floorY(x, z) + .04;
       dummy.position.set(x, y, z); dummy.rotation.set(0, rand() * 6, 0); dummy.scale.setScalar(rr(.8, 1.3)); dummy.updateMatrix(); urch.setMatrixAt(i, dummy.matrix);
     }
-    scene.add(urch);
+    deep.add(urch);
 
     const star = new THREE.Shape();
     for (let i = 0; i <= 10; i++){ const a = i / 10 * Math.PI * 2 + Math.PI / 2, r = i % 2 ? .045 : .17; i ? star.lineTo(Math.cos(a) * r, Math.sin(a) * r) : star.moveTo(Math.cos(a) * r, Math.sin(a) * r); }
@@ -811,7 +828,7 @@ export function initScene(dive){
       let x = rr(-7.5, 7.5), z = rr(2, -28); if (Math.hypot(x - EGG_X, z - EGG_Z) < 1.9) x += 3.8;
       dummy.position.set(x, floorY(x, z) + .01, z); dummy.rotation.set(rr(-.08, .08), rand() * 6.28, rr(-.08, .08)); dummy.scale.setScalar(rr(.8, 1.4)); dummy.updateMatrix(); stars.setMatrixAt(i, dummy.matrix);
     }
-    scene.add(stars);
+    deep.add(stars);
   }
 
   /* ---------- Light shafts, leaning toward the refracted sun ---------- */
@@ -840,6 +857,8 @@ export function initScene(dive){
     bz.crossVectors(bx, by);
     basis.makeBasis(bx, by, bz); m.quaternion.setFromRotationMatrix(basis);
   }
+
+  await breathe();
 
   /* ---------- Post-processing ---------- */
   const target = new THREE.WebGLRenderTarget(innerWidth * pr, innerHeight * pr, { type: THREE.HalfFloatType, samples: msaa() });
@@ -908,7 +927,9 @@ export function initScene(dive){
   }
 
   const clock = new THREE.Clock();
-  let t = 0, firstFrame = true;
+  let t = 0;
+  const CLEAR_OF_WAVES = SURF + 1.5;
+  let deepReady = false;            // its shaders are built and drawn once (see the start-up at the end)
   const tmpV = new THREE.Vector3();
   const swim = { prevD:null, vel:0, breath:0, effort:{x:0, v:0}, pitch:{x:-.04, v:0}, amp:{x:.3, v:0}, rate:{x:.45, v:0},
     lead:{x:0, v:0}, down:{x:0, v:0}, up:{x:0, v:0}, yaw:{x:0, v:0}, light:0, flicker:-1, lightOn:false };
@@ -1036,6 +1057,9 @@ export function initScene(dive){
     sky.position.copy(camera.position);
     skyMat.uniforms.uTime.value = t; skyMat.uniforms.uNight.value = n;
 
+    // from well above the waves (even a storm's) the opaque sea hides all that lies below it
+    deep.visible = deepReady && camY < CLEAR_OF_WAVES;
+
     const air = isAbove ? 1 : 0;
     hemi.intensity = mix(mix(1.4 * Math.exp(-d / 14) + .45, .5 * Math.exp(-d / 10) + .1, n), mix(1.6, .35, n), air);
     hemi.color.copy(lSurf).lerp(lDeep, Math.min(1, d / 18)).lerp(tmpA.copy(mSurf).lerp(mDeep, Math.min(1, d / 14)), n);
@@ -1076,7 +1100,10 @@ export function initScene(dive){
     snow.uniforms.uTime.value = t; snow.uniforms.uOpacity.value = mix(.55 - smooth(10, 40, d) * .35, .3, n);
     const bio = mix(smooth(17, 34, d), .3 + smooth(2, 18, d) * .7, n) * (isAbove ? 0 : 1);
     glow.uniforms.uTime.value = t; glow.uniforms.uOpacity.value = bio * .32;
+    // at zero strength these big see-through sprites draw nothing, but still cost as if they did
+    glow.userData.points.visible = bio > 0;
     haze.forEach(h => {
+      if (!(h.m.visible = bio > 0)) return;
       h.m.position.set(h.base.x + Math.sin(t * .05 + h.ph) * 1.5, h.base.y + Math.sin(t * .07 + h.ph * 2) * 1.2, h.base.z);
       h.m.material.uniforms.uOpacity.value = bio * h.k * (.045 + .015 * Math.sin(t * .4 + h.ph));
     });
@@ -1160,11 +1187,11 @@ export function initScene(dive){
     bubbles.instanceMatrix.needsUpdate = true;
 
     // fauna near the camera only
-    fauna.update(t, dive.reduce ? 0 : dt, camY);
+    if (deep.visible) fauna.update(t, dive.reduce ? 0 : dt, camY);
     // octopus: it swims like a real one, by jets. Between jets it turns toward wherever it wants
     // to go and glides with its arms spread; on a jet the mantle squeezes, the arms close behind it
     // and it shoots off head first. When it slows down it turns upright and looks at you again.
-    if (Math.abs(camY - octo.pos.y) < 15){
+    if (deep.visible && Math.abs(camY - octo.pos.y) < 15){
       octo.group.visible = true;
       updateOcto(dive.reduce ? 0 : dt);
     } else octo.group.visible = false;
@@ -1202,7 +1229,6 @@ export function initScene(dive){
     fill.intensity = isAbove ? 0 : mix(.8 + smooth(10, 30, d) * 2.4, 5, n);
 
     composer.render();
-    if (firstFrame){ firstFrame = false; canvas.classList.add('ready'); dispatchEvent(new Event('scene-ready')); }
   }
   let lastDraw = 0;
   function loop(now){
@@ -1211,14 +1237,64 @@ export function initScene(dive){
     lastDraw = now;
     frame();
   }
-  // compile the shaders without freezing the page where the browser can (KHR_parallel_shader_compile),
-  // then start drawing; until then the CSS water gradient shows behind the text
+  // the window may have changed shape while the world was being built
+  if (canvas.width !== Math.floor(innerWidth * pr) || canvas.height !== Math.floor(innerHeight * pr)) applySize();
+  /* ---------- Start-up ---------- */
+  // Shaders are compiled without freezing the page where the browser can (KHR_parallel_shader_compile);
+  // until the first frame the CSS water gradient shows behind the text.
+  // At the top of the page only the sky, the sea and the boat are in sight, so those are prepared
+  // first and shown; the deep follows piece by piece while the surface is already moving.
   // The scene is drawn into the composer's buffer, not the screen: compile for that target (linear
   // colour), or every program gets built twice, once uselessly for the screen
-  renderer.setRenderTarget(composer.renderTarget1);
-  const compiled = renderer.compileAsync ? renderer.compileAsync(scene, camera) : Promise.resolve(renderer.compile(scene, camera));
-  renderer.setRenderTarget(null);
-  compiled.catch(() => {}).then(() => { warmUp(); requestAnimationFrame(loop); prefetchWhenStill(); });
+  function compile(what, into){
+    renderer.setRenderTarget(composer.renderTarget1);
+    const done = renderer.compileAsync ? renderer.compileAsync(what, camera, into) : Promise.resolve(renderer.compile(what, camera, into));
+    renderer.setRenderTarget(null);
+    return done.catch(() => {});
+  }
+  const drawable = o => o.isMesh || o.isPoints || o.isLine;
+  const drawablesIn = root => { const list = []; root.traverse(o => { if (drawable(o)) list.push(o); }); return list; };
+  // Browsers finish building a shader the first time it draws. Draw these objects once now, off screen
+  // into a tiny buffer, with nothing culled, so the jellies or the fans never stall a frame when they
+  // first come into view on the way down.
+  const tiny = new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType });
+  function warmUp(list){
+    const show = new Set(list), saved = [];
+    scene.traverse(o => { saved.push([o, o.visible, o.frustumCulled]); o.visible = drawable(o) ? show.has(o) : true; o.frustumCulled = false; });
+    // skipping a mesh must not skip the ones hanging from it
+    for (const o of list) for (let p = o.parent; p; p = p.parent) p.visible = true;
+    try { renderer.setRenderTarget(tiny); renderer.render(scene, camera); } catch (e) {}
+    renderer.setRenderTarget(null);
+    saved.forEach(([o, v, f]) => { o.visible = v; o.frustumCulled = f; });
+  }
+
+  building = false;
+  // the glow's own shaders too, or they would all be built during the first frame
+  const post = new THREE.Scene(), quad = new THREE.PlaneGeometry(2, 2);
+  for (const m of [bloom.materialHighPassFilter, ...bloom.separableBlurMaterials, bloom.compositeMaterial, bloom.blendMaterial]) post.add(new THREE.Mesh(quad, m));
+  const atSurface = -dive.depth + (narrow ? 1.25 : 1.05) >= CLEAR_OF_WAVES;
+  if (atSurface) scene.remove(deep);
+  const first = [compile(scene), compile(post)];
+  if (atSurface) scene.add(deep);
+  await Promise.all(first);
+  // what hangs from the deep comes later; a model still being compiled looks after itself
+  const later = o => { for (; o; o = o.parent) if ((atSurface && o === deep) || waiting.has(o)) return true; return false; };
+  warmUp(drawablesIn(scene).filter(o => !later(o)));
+  deepReady = !atSurface;
+  requestAnimationFrame(now => { loop(now); canvas.classList.add('ready'); });
+
+  if (atSurface){
+    await breathe();
+    await compile(deep, scene);
+    const byMaterial = new Map();
+    for (const o of drawablesIn(deep)){ if (!byMaterial.has(o.material)) byMaterial.set(o.material, []); byMaterial.get(o.material).push(o); }
+    for (const list of byMaterial.values()){ await breathe(); warmUp(list); }
+    deepReady = true;
+  }
+  tiny.dispose();
+  perf.warm = perf.n = perf.sum = 0;       // these frames say nothing about how fast the device is
+  dispatchEvent(new Event('scene-ready'));
+  prefetchWhenStill();
   // the mask is fetched in the first still moment after start (or at 15 m, whichever comes first)
   function prefetchWhenStill(){
     let lastMove = performance.now();
@@ -1229,20 +1305,6 @@ export function initScene(dive){
       if (performance.now() - lastMove > 2500){ removeEventListener('scroll', mark); removeEventListener('touchmove', mark); loadMask(); }
       else setTimeout(check, 500);
     })();
-  }
-  // Browsers finish building a shader the first time it draws. Draw everything once now, off
-  // screen into a tiny buffer, with every mesh shown and nothing culled, so the jellies, fans or
-  // the mask never stall a frame when they first come into view on the way down.
-  function warmUp(){
-    const rt = new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType });
-    const saved = [];
-    scene.traverse(o => { if (o.isMesh || o.isPoints || o.isLine){ saved.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false; } });
-    const parents = []; scene.traverse(o => { if (!o.visible){ parents.push(o); o.visible = true; } });
-    try { renderer.setRenderTarget(rt); renderer.render(scene, camera); } catch (e) {}
-    renderer.setRenderTarget(null);
-    saved.forEach(([o, v, f]) => { o.visible = v; o.frustumCulled = f; });
-    parents.forEach(o => { if (!saved.some(x => x[0] === o)) o.visible = false; });
-    rt.dispose();
   }
   if (import.meta.env.DEV) window.__scene = { dive, swim, bub, regWorld, camera, diverRoot, easterEgg, lightAim, rig: () => diverRig, renderer, scene };
 }

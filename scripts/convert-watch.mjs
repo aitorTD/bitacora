@@ -8,7 +8,7 @@
  * https://sketchfab.com/3d-models/apple-watch-ultra-made-in-blender-polygonmbw-bd089526a71c4517956c94f32a081210
  *
  *   npm i --no-save @gltf-transform/core@4.1.1 @gltf-transform/extensions@4.1.1 @gltf-transform/functions@4.1.1 meshoptimizer@0.22.0 sharp@0.33.5
- *   node scripts/convert-watch.mjs apple_watch_ultra.glb public/models/apple-watch-ultra.glb
+ *   node scripts/convert-watch.mjs apple_watch_ultra.glb src/models/apple-watch-ultra.glb
  */
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';

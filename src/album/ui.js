@@ -1,6 +1,4 @@
-import * as THREE from 'three';
 import { SPECIES, GROUPS, REGIONS, RARITY, ZONES, hotspots } from './species.js';
-import { buildGeometry, MATERIAL, VIEWS, viewFor } from './models.js';
 
 /*
  * The species album as a component: progress, legend, filters, the card grid and the card viewer
@@ -13,48 +11,43 @@ const num = sp => 'Nº ' + String(SPECIES.indexOf(sp) + 1).padStart(2, '0');
 const gems = r => (r > 1 ? '<span class="c-gems" aria-hidden="true">' + '<i></i>'.repeat(r - 1) + '</span>' : '');
 
 /* ---------- 3D: an offscreen renderer for the cards, a live one for the viewer ---------- */
-const SILHOUETTE = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide });
-function makeStage(canvas, size){
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: !!size });
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  if (size) renderer.setSize(size, size, false);
-  const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xeaf8ff, 0x22404e, 1.7));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.3); sun.position.set(2, 4, 3); scene.add(sun);
-  const fill = new THREE.DirectionalLight(0x9fd8ff, .6); fill.position.set(-3, 1, -2); scene.add(fill);
-  const camera = new THREE.PerspectiveCamera(30, 1, .1, 100);
-  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), MATERIAL); scene.add(mesh);
-  return { renderer, scene, camera, mesh };
-}
-function frame(stage, sp, az = 0, elOffset = 0){
-  const g = buildGeometry(sp), R = g.boundingSphere.radius, [baseAz, el0] = VIEWS[viewFor(sp)], el = el0 + elOffset;
-  // fit the bounding sphere in the narrower of the two directions of the canvas
-  const fit = Math.max(1, 1 / (stage.camera.aspect || 1)), d = R / Math.sin(THREE.MathUtils.degToRad(15)) * 1.04 * fit * (stage.live ? 1.12 : 1), a = baseAz + az;
-  stage.mesh.geometry = g;
-  stage.camera.position.set(Math.sin(a) * Math.cos(el) * d, Math.sin(el) * d, Math.cos(a) * Math.cos(el) * d);
-  stage.camera.lookAt(0, 0, 0);
-}
-let thumbs = null;
+// three.js and the figures come in on their own (stage.js): the album itself shows without waiting for them
+let kit = null;
+const loadKit = () => (kit = kit || import('./stage.js'));
+
+let thumbs = null, draining = false;
 const queue = [], thumbCache = new Map();
+const keyOf = (sp, isSeen) => sp.id + (isSeen ? ':c' : ':s');
 function requestThumb(sp, isSeen, img){
-  const key = sp.id + (isSeen ? ':c' : ':s');
+  const key = keyOf(sp, isSeen);
   if (thumbCache.has(key)){ img.src = thumbCache.get(key); return; }
-  queue.push([sp, img, key]); if (queue.length === 1) requestAnimationFrame(drainQueue);
+  queue.push([sp, img, key, isSeen]);
+  if (!draining){ draining = true; loadKit().then(k => requestAnimationFrame(() => drainQueue(k))).catch(err => { draining = false; kit = null; queue.length = 0; console.warn('Álbum 3D:', err); }); }
 }
-function drainQueue(){
-  if (!thumbs){ try { thumbs = makeStage(document.createElement('canvas'), 320); } catch (e) { queue.length = 0; return; } }
+function drainQueue(k){
+  if (!thumbs){ try { thumbs = k.makeStage(document.createElement('canvas'), 320); } catch (e) { queue.length = 0; draining = false; return; } }
   const t0 = performance.now();
   while (queue.length && performance.now() - t0 < 12){
-    const [sp, img, key] = queue.shift();
+    const [sp, img, key, isSeen] = queue.shift();
+    if (!img.isConnected) continue;      // the filters changed meanwhile
     if (!thumbCache.has(key)){
-      frame(thumbs, sp);
-      thumbs.mesh.material = key.endsWith(':c') ? MATERIAL : SILHOUETTE;
+      k.frame(thumbs, sp);
+      k.paint(thumbs, isSeen);
       thumbs.renderer.render(thumbs.scene, thumbs.camera);
       thumbCache.set(key, thumbs.renderer.domElement.toDataURL('image/png'));
     }
     img.src = thumbCache.get(key);
   }
-  if (queue.length) requestAnimationFrame(drainQueue);
+  if (queue.length) requestAnimationFrame(() => drainQueue(k)); else draining = false;
+}
+// each card draws its figure when it is about to come into view
+const wanted = new WeakMap();
+const cardsNear = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const e of entries){ if (!e.isIntersecting) continue; cardsNear.unobserve(e.target); requestThumb(...wanted.get(e.target), e.target); }
+}, { rootMargin: '800px 0px' }) : null;
+function lazyThumb(sp, isSeen, img){
+  if (!cardsNear || thumbCache.has(keyOf(sp, isSeen))) return requestThumb(sp, isSeen, img);
+  wanted.set(img, [sp, isSeen]); cardsNear.observe(img);
 }
 
 /* ---------- map of Spain with the Canaries in an inset, for the heat zones ---------- */
@@ -105,7 +98,9 @@ export function createAlbum(root, { editable = false, api = null, seen: seenRows
   const order = () => SPECIES.filter(visible);
 
   function render(){
-    const holder = q('groups'); holder.innerHTML = '';
+    const holder = q('groups');
+    if (cardsNear) holder.querySelectorAll('img').forEach(img => cardsNear.unobserve(img));
+    holder.innerHTML = '';
     let shown = 0;
     for (const [gid, gname] of GROUPS){
       const list = SPECIES.filter(sp => sp.group === gid && visible(sp));
@@ -122,7 +117,7 @@ export function createAlbum(root, { editable = false, api = null, seen: seenRows
           <span class="c-art"><img alt="" width="320" height="320"></span>
           <span class="c-name">${esc(sp.name)}</span><span class="c-sci">${esc(sp.sci)}</span></button>`;
         ol.appendChild(li);
-        requestThumb(sp, isSeen, li.querySelector('img'));
+        lazyThumb(sp, isSeen, li.querySelector('img'));
       }
       holder.appendChild(sec);
     }
@@ -159,15 +154,17 @@ export function createAlbum(root, { editable = false, api = null, seen: seenRows
     <button class="v-close" type="button" aria-label="Cerrar">✕</button>`;
   document.body.appendChild(dialog);
   const d = s => dialog.querySelector(s);
-  let stage = null, current = -1, raf = 0, lastT = 0, mapEl = null;
+  let stage = null, k3d = null, current = -1, raf = 0, lastT = 0, mapEl = null;
   const spin = { az: 0, el: 0, v: .35, drag: null };
 
   async function openViewer(id){
     const list = order(); current = list.findIndex(s => s.id === id); if (current < 0) return;
-    if (!stage){ try { stage = makeStage(d('canvas')); stage.live = true; } catch (e) { stage = null; } }
     if (!dialog.open){ dialog.showModal(); dialog.focus(); }
-    if (!mapEl){ try { d('.v-map-box').innerHTML = await mapSvg(); mapEl = d('.v-map-svg'); } catch (e) { d('.v-map').hidden = true; } }
     show(list[current]);
+    if (!stage){ try { k3d = await loadKit(); stage = stage || k3d.makeStage(d('canvas')); stage.live = true; } catch (e) { stage = null; } }
+    if (!mapEl){ try { d('.v-map-box').innerHTML = await mapSvg(); mapEl = d('.v-map-svg'); } catch (e) { d('.v-map').hidden = true; } }
+    if (!dialog.open || !order()[current]) return;   // closed while it was loading
+    show(order()[current]);
     resize(); lastT = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
   }
   function show(sp){
@@ -185,7 +182,7 @@ export function createAlbum(root, { editable = false, api = null, seen: seenRows
       b.classList.toggle('primary', !isSeen);
     }
     spin.az = 0; spin.el = 0;
-    if (stage){ stage.mesh.material = isSeen ? MATERIAL : SILHOUETTE; frame(stage, sp); }
+    if (stage){ k3d.paint(stage, isSeen); k3d.frame(stage, sp); }
     current = order().indexOf(sp);
   }
   function resize(){
@@ -199,7 +196,7 @@ export function createAlbum(root, { editable = false, api = null, seen: seenRows
     const dt = Math.min(.05, (t - lastT) / 1000); lastT = t;
     if (!spin.drag) spin.az += spin.v * dt;
     const sp = order()[current];
-    if (stage && sp){ frame(stage, sp, spin.az, spin.el); stage.renderer.render(stage.scene, stage.camera); }
+    if (stage && sp){ k3d.frame(stage, sp, spin.az, spin.el); stage.renderer.render(stage.scene, stage.camera); }
     raf = requestAnimationFrame(loop);
   }
   const cv = d('canvas');

@@ -1,12 +1,14 @@
 import './styles.css';
 import { inject } from '@vercel/analytics';
-import localDives from './data/dives.json';
+import { listDives, listCerts, listSeen, getSettings, recall, remember } from './lib/public-api.js';
 import { summarize, sac, statOn, normalizeDive } from './lib/logbook.js';
 import { pickWeather, weatherLabel, forcedWeather, cachedWx, cacheWx, normalizeWx, allowed } from './weather.js';
 
 var MAXD = 40;
 var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-function fmt(n, d){ d = d == null ? 1 : d; return n.toLocaleString('es-ES',{minimumFractionDigits:d, maximumFractionDigits:d}); }
+// one formatter per number of decimals: making a new one each time is slow, and the gauge formats while you scroll
+var fmts = {};
+function fmt(n, d){ d = d == null ? 1 : d; return (fmts[d] = fmts[d] || new Intl.NumberFormat('es-ES',{minimumFractionDigits:d, maximumFractionDigits:d})).format(n); }
 function esc(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function clock(sec){ var m = Math.floor(sec / 60), s = Math.round(sec % 60); if (s === 60){ m++; s = 0; } return m + ':' + (s < 10 ? '0' : '') + s; }
 function hoursMin(sec){ var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60); if (m === 60){ h++; m = 0; } return h ? [h + '<small>h</small> ' + m, 'min'] : [m + '', 'min']; }
@@ -34,37 +36,61 @@ function coords(site){
 
 /* ---------- Logbook: from Supabase when it is configured, else the bundled dives.json ---------- */
 const DEFAULTS = { stats: { count: true, time: true, maxDepth: true, avgDepth: true, minTemp: true, sac: true }, showDives: true };
-async function loadLogbook(){
-  if (!import.meta.env.VITE_SUPABASE_URL) return { dives: localDives, certs: [], settings: DEFAULTS };
-  try {
-    const { listDives, listCerts, listSeen, getSettings } = await import('./lib/public-api.js');
-    getSettings().then(function(data){ applyWeatherSettings(data && data.weather); }).catch(function(){});
-    // how much of the species album is filled in, shown on the link to it
-    Promise.all([listSeen(), import('./album/species.js')]).then(([rows, m]) => {
-      const ids = new Set(m.SPECIES.map(s => s.id)), n = rows.filter(r => ids.has(r.species_id)).length;
-      const total = m.SPECIES.length, count = document.getElementById('albumCount'), bar = document.getElementById('albumBar');
-      count.innerHTML = '<b>' + n + '</b><small>/' + total + '</small>'; count.hidden = false;
-      count.setAttribute('aria-label', n + ' de ' + total + ' especies vistas');
-      bar.firstChild.style.width = Math.max(3, n / total * 100) + '%'; bar.hidden = false;
-      document.getElementById('navAlbumCount').textContent = n + '/' + total;
-    }).catch(() => {});
-    const [dives, certs] = await Promise.all([listDives(), listCerts().catch(() => [])]);
-    return { dives: dives.length ? dives.filter(d => !d.hidden) : localDives, certs, settings: DEFAULTS };
-  } catch (err){
-    console.warn('No se pudieron leer las inmersiones de Supabase; uso la copia local.', err);
-    return { dives: localDives, certs: [], settings: DEFAULTS };
-  }
-}
-loadLogbook().then(({ dives, certs, settings }) => {
+const PATIENCE = 6000;   // how long an empty page waits for Supabase before showing the bundled copy
+let shown = false;       // whether there is a logbook on the page already
+function show({ dives, certs }){
   dives = dives.map(normalizeDive);
   renderCerts(certs);
   renderSites(dives);
-  renderLogbook(dives, settings);
-});
+  renderLogbook(dives, DEFAULTS);
+  shown = true;
+}
+async function showLocal(){
+  const local = (await import('./data/dives.json')).default;
+  if (!shown) show({ dives: local, certs: [] });
+}
+async function loadLogbook(){
+  if (!import.meta.env.VITE_SUPABASE_URL) return showLocal();
+  // what this browser saw last time goes up at once; the fresh answer replaces it only if it differs
+  const last = recall('logbook');
+  if (last && Array.isArray(last.dives) && last.dives.length){
+    try { show(last); } catch (err){ console.warn('Copia guardada no válida', err); }
+  }
+  getSettings().then(data => applyWeatherSettings(data && data.weather)).catch(() => {});
+  loadAlbumCount();
+  const late = setTimeout(showLocal, PATIENCE);
+  try {
+    const [all, certs] = await Promise.all([listDives(), listCerts().catch(() => (last && last.certs) || [])]);
+    if (!all.length) return await showLocal();
+    const fresh = { dives: all.filter(d => !d.hidden), certs };
+    if (remember('logbook', fresh) || !shown) show(fresh);
+  } catch (err){
+    console.warn('No se pudieron leer las inmersiones de Supabase; uso la última copia.', err);
+    await showLocal();
+  } finally { clearTimeout(late); }
+}
+
+// how much of the species album is filled in, shown on the links to it
+function showAlbumCount({ n, total }){
+  const count = document.getElementById('albumCount'), bar = document.getElementById('albumBar');
+  count.innerHTML = '<b>' + (+n) + '</b><small>/' + (+total) + '</small>'; count.hidden = false;
+  count.setAttribute('aria-label', n + ' de ' + total + ' especies vistas');
+  bar.firstChild.style.width = Math.max(3, n / total * 100) + '%'; bar.hidden = false;
+  document.getElementById('navAlbumCount').textContent = n + '/' + total;
+}
+function loadAlbumCount(){
+  const last = recall('album-count');
+  if (last && last.total) showAlbumCount(last);
+  Promise.all([listSeen(), import('./album/species.js')]).then(([rows, m]) => {
+    const ids = new Set(m.SPECIES.map(s => s.id));
+    const now = { n: rows.filter(r => ids.has(r.species_id)).length, total: m.SPECIES.length };
+    if (remember('album-count', now) || !last) showAlbumCount(now);
+  }).catch(() => {});
+}
 
 /* ---------- Certifications: a short timeline, obtained first, then the ones still to come ---------- */
 function renderCerts(certs){
-  if (!certs || !certs.length){ removeSection('h-cert'); return; }
+  if (!toggleSection('h-cert', certs && certs.length)) return;
   var month = function(iso){ return new Date(iso + 'T12:00:00').toLocaleDateString('es-ES', { month: 'short', year: 'numeric' }); };
   document.getElementById('certs').innerHTML = certs.map(function(c){
     var planned = c.status === 'planned';
@@ -78,14 +104,27 @@ function renderCerts(certs){
   }).join('');
 }
 
-/* ---------- Map of dive sites (the coastline loads only here) ---------- */
+/* ---------- Map of dive sites (it loads, coastline included, when its section gets close) ---------- */
+var mapDives = null, mapNear = false;
 function renderSites(dives){
   var located = dives.filter(function(d){ return d.site && d.site.lat != null; });
-  if (!located.length){ removeSection('h-map'); return; }
-  import('./map.js').then(function(m){
-    m.renderMap(document.getElementById('map'), dives);
-  }).catch(function(err){ console.warn('Map failed to load', err); removeSection('h-map'); });
+  mapDives = located.length ? dives : null;
+  if (toggleSection('h-map', mapDives)) drawMap();
 }
+function drawMap(){
+  if (!mapDives || !mapNear) return;
+  import('./map.js').then(function(m){
+    m.renderMap(document.getElementById('map'), mapDives);
+  }).catch(function(err){ console.warn('Map failed to load', err); toggleSection('h-map', false); });
+}
+(function(){
+  var go = function(){ mapNear = true; drawMap(); };
+  if (!('IntersectionObserver' in window)) return go();
+  var io = new IntersectionObserver(function(entries){
+    if (entries.some(function(e){ return e.isIntersecting; })){ io.disconnect(); go(); }
+  }, { rootMargin: '1500px 0px' });
+  io.observe(document.getElementById('map'));
+})();
 
 /* ---------- Small graphics for each statistic on a dive card (40×40, theme colours) ---------- */
 function clamp01(v){ return Math.max(0, Math.min(1, v || 0)); }
@@ -127,10 +166,13 @@ function icoBubbles(){
     '<circle cx="26" cy="8" r="1.4" class="g-dot"/>');
 }
 
-function removeSection(headingId){
-  var h = document.getElementById(headingId), sec = h && h.closest('section');
-  if (sec) sec.remove();
-  if (typeof computeAnchors === 'function') computeAnchors();
+// a section with nothing to show is taken out of the descent (and comes back if there is something later)
+function toggleSection(headingId, on){
+  var sec = document.getElementById(headingId).closest('section');
+  if (sec.hidden === !on) return !!on;
+  sec.hidden = !on;
+  computeAnchors();
+  return !!on;
 }
 
 function renderLogbook(dives, settings){
@@ -156,14 +198,13 @@ function renderLogbook(dives, settings){
       ['time', 'Inmersión más larga', sum.longest, sum.longest && String(Math.round(sum.longest.duration / 60)), 'min'],
       ['minTemp', 'Agua más fría', sum.coldest, sum.coldest && fmt(sum.coldest.minTemp), '°C']
     ].filter(function(r){ return show[r[0]] && r[2]; }).map(function(r){ return r.slice(1); });
-    // a section left with nothing to show is taken out of the descent
-    if (!tiles.length) removeSection('h-stats');
-    if (!rec.length) removeSection('h-rec');
+    toggleSection('h-stats', tiles.length);
+    toggleSection('h-rec', rec.length);
     document.getElementById('records').innerHTML = rec.map(function(r){
       return '<div class="record"><span><strong>' + r[0] + '</strong>' + esc(r[1].site.name) + '<span class="rec-date"><i> · </i>' + dateLabel(r[1].start) + '</span></span><b>' + r[2] + '<small>' + r[3] + '</small></b></div>';
     }).join('');
   } else {
-    statsEl.outerHTML = '<p class="empty">Todavía no hay inmersiones importadas.</p>';
+    statsEl.innerHTML = '<p class="empty" style="grid-column:1/-1">Todavía no hay inmersiones importadas.</p>';
   }
 
   /* ---------- Dive cards with the recorded depth profile ---------- */
@@ -174,8 +215,10 @@ function renderLogbook(dives, settings){
     return (t - pts[lo][0] < pts[hi][0] - t) ? pts[lo] : pts[hi];
   }
 
-  if (!settings.showDives){ removeSection('h-dives'); return; }
+  if (!toggleSection('h-dives', settings.showDives)) return;
   var divesEl = document.getElementById('dives');
+  divesEl.innerHTML = '';
+  if (divesEl.nextElementSibling) divesEl.nextElementSibling.remove();   // the "more" button of an earlier render
   if (!dives.length) divesEl.innerHTML = '<p class="empty">Aquí aparecerán los perfiles cuando importe mis inmersiones.</p>';
   dives.forEach(function(dv, idx){
     var pts = dv.profile;
@@ -308,7 +351,7 @@ var gDepth = document.getElementById('gDepth'), gMark = document.getElementById(
 
 var anchors = [];
 function computeAnchors(){
-  var secs = Array.prototype.slice.call(document.querySelectorAll('[data-depth]'));
+  var secs = Array.prototype.slice.call(document.querySelectorAll('[data-depth]:not([hidden])'));
   var maxScroll = Math.max(1, document.documentElement.scrollHeight - innerHeight);
   anchors = secs.map(function(s){
     var top = s.getBoundingClientRect().top + scrollY;
@@ -438,6 +481,8 @@ inject();
   }, { rootMargin: '250px 0px' });
   io.observe(canvas);
 })();
+
+loadLogbook();
 
 // The 3D scene loads after the content so the text paints first.
 import('./scene.js').then(function(m){ m.initScene(dive); });
