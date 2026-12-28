@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Bitácora de buceo (versión de prueba)</title>
+<meta name="claude:search" content="Bitácora de buceo personal: el perfil real de una inmersión que se recorre con el scroll, los colores que se pierden con la profundidad, el registro completo, un mapa de sitios y un álbum de especies. Fondo blanco y azules de agua, con un pez rojo en la portada.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Versión de prueba de la bitácora de buceo de Aitor Trillo: una inmersión real minuto a minuto, el mapa y las especies.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23b3261f' d='M3 7l7 9-7 9zM9 16c4-9 14-10 20 0-6 10-16 9-20 0z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./estilo.css">
+</head>
+<body>
+<a class="saltar" href="#inmersion">Saltar al contenido</a>
+
+<header class="portada" id="superficie">
+  <nav class="menu" aria-label="Secciones">
+    <a class="casa" href="#superficie">Aitor Trillo</a>
+    <a href="#registro">Inmersiones</a><a href="#mapa">Mapa</a><a href="#especies">Especies</a>
+  </nav>
+  <h1>Bitácora de buceo</h1>
+  <p class="intro">Aquí apunto dónde he buceado, hasta qué profundidad y qué animales me voy cruzando.</p>
+  <div class="accion"><a class="boton" href="#inmersion">Baja conmigo</a></div>
+  <div class="corte" id="corte">
+    <div class="pez"><img id="pezFoto" src="./img/pez.webp" width="1400" height="930" alt="Catalufa, un pez rojo de ojos grandes" fetchpriority="high"><canvas id="pezVivo" aria-hidden="true"></canvas></div>
+    <div class="agua" aria-hidden="true"></div>
+    <div class="junta" aria-hidden="true"><i></i></div>
+    <p class="lado arriba" aria-hidden="true">En la superficie</p>
+    <p class="lado abajo" aria-hidden="true">A 10 metros</p>
+    <input id="corteRango" type="range" min="0" max="100" value="38" step="1" aria-label="Mueve el agua sobre el pez: a la derecha queda como se ve a 10 metros">
+  </div>
+</header>
+
+<main>
+  <section class="bajada" id="inmersion" aria-labelledby="h-bajada">
+    <div class="escena">
+      <canvas id="lienzo" role="img" aria-label="Perfil de la inmersión, dibujado mientras bajas por la página"></canvas>
+      <h2 id="h-bajada"></h2>
+      <div class="frases" id="frases"></div>
+      <div class="lectura" aria-hidden="true"><p class="hondo"><span id="lHondo">0,0</span> m</p><p class="dato"><span id="lMin">Minuto 0</span><span id="lTemp"></span></p></div>
+      <dl class="resumen" id="resumen"></dl>
+    </div>
+  </section>
+
+  <section class="total" aria-labelledby="h-total">
+    <h2 id="h-total">Lo que llevo buceado</h2>
+    <p class="suma" id="suma"></p>
+  </section>
+
+  <section class="registro" id="registro" aria-labelledby="h-registro">
+    <div class="cabeza"><h2 id="h-registro">Todas las inmersiones</h2><p>Todas a la misma escala. Elige una y pasa por encima del perfil para leer cada minuto.</p></div>
+    <div class="ficha" id="ficha" aria-live="polite"></div>
+    <div class="grande" id="grande"><svg aria-hidden="true"></svg><p class="lee" hidden></p><input type="range" min="0" max="100" value="0" step="1" aria-label="Minuto de la inmersión"></div>
+    <div class="tira" id="tira" role="group" aria-label="Elige una inmersión"></div>
+  </section>
+
+  <section class="colores" id="colores" aria-labelledby="h-colores">
+    <div class="tanque" id="tanque"><div class="bichos" id="bichos"></div><div class="tinte"></div><div class="foco" id="foco" aria-hidden="true"><div class="dentro"></div></div></div>
+    <div class="explica">
+      <h2 id="h-colores">El agua se come los colores</h2>
+      <p>Primero el rojo, después el naranja y el amarillo. Pasa el foco por los animales y vuelven: esa luz solo cruza un par de metros de agua.</p>
+    </div>
+    <div class="mando">
+      <label for="metros">Estás a <output id="metrosTxt">20</output> metros</label>
+      <input id="metros" type="range" min="0" max="40" value="20" step="1">
+      <ul class="queda" id="queda" aria-label="Luz que queda de cada color"><li>Rojo<b></b><i></i></li><li>Verde<b></b><i></i></li><li>Azul<b></b><i></i></li></ul>
+      <p class="nota">Cálculo aproximado para agua clara.</p>
+    </div>
+  </section>
+
+  <section class="sitios" id="mapa" aria-labelledby="h-mapa">
+    <div class="cartela"><h2 id="h-mapa">Dónde he buceado</h2><ul id="lugares"></ul></div>
+    <div class="map" id="plano" role="group" aria-label="Mapa de los sitios donde he buceado"></div>
+  </section>
+
+  <section class="album" id="especies" aria-labelledby="h-especies">
+    <div class="cabeza"><h2 id="h-especies">Las especies que busco</h2><p id="albumTxt">Toca cualquiera para verla de cerca.</p></div>
+    <div class="filtros" id="filtros" role="group" aria-label="Filtrar por grupo"></div>
+    <ul class="muro" id="muro"></ul>
+  </section>
+
+  <section class="cursos" id="cursos" aria-labelledby="h-cursos" hidden>
+    <h2 id="h-cursos">Titulaciones</h2>
+    <ol id="listaCursos"></ol>
+  </section>
+
+  <section class="reloj" aria-labelledby="h-reloj">
+    <img src="./img/reloj.webp" width="900" height="900" alt="Apple Watch Ultra con la correa Ocean, en tres dimensiones" loading="lazy" data-in>
+    <div><h2 id="h-reloj">Los datos salen de mi muñeca</h2>
+    <p>Buceo con un Apple Watch Ultra 2 y la aplicación <a href="https://apps.apple.com/es/app/pro-dive/id6444813304" target="_blank" rel="noopener">Pro Dive</a>. El reloj guarda la profundidad cada pocos segundos, y con esos puntos se dibujan los perfiles de esta página.</p></div>
+  </section>
+</main>
+
+<footer class="fondo" id="fondo">
+  <h2>Toca subir</h2>
+  <p>Despacio: como mucho 9 metros por minuto y tres minutos de parada a 5 metros.</p>
+  <div class="fila"><button class="boton claro" id="subir" type="button">Subir a la superficie</button><a href="https://bitacora-aitor.vercel.app">Ver la web original</a></div>
+  <details><summary>Créditos</summary><p>Submarinista: <a href="https://sketchfab.com/3d-models/diver-9a415258dec4449c9faf28f11a5b6831" target="_blank" rel="noopener">«Diver»</a> de ucdavisterc, convertido a low poly. Reloj: <a href="https://sketchfab.com/3d-models/apple-watch-ultra-made-in-blender-polygonmbw-bd089526a71c4517956c94f32a081210" target="_blank" rel="noopener">«Apple Watch Ultra Made In Blender»</a> de PolygonMBW, pintado en titanio negro. Los dos con licencia <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Letra: Figtree, licencia OFL.</p></details>
+</footer>
+
+<dialog class="cromo" id="cromo" aria-labelledby="cNombre">
+  <div class="retrato"><img id="cFoto" width="640" height="640" alt=""></div>
+  <div class="texto"><h2 id="cNombre"></h2><p class="sci" id="cSci"></p><p id="cDato"></p><p class="visto" id="cVisto"></p>
+  <div class="fila"><button type="button" class="boton" id="cSig">Siguiente</button><button type="button" class="plano" id="cAnt">Anterior</button><button type="button" class="plano" id="cCerrar">Cerrar</button></div></div>
+</dialog>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
